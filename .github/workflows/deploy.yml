@@ -46,9 +46,13 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             cd ~/oocaa
+            touch .env
+            sed -i '/^UI_TAG=/d' .env
+            echo "UI_TAG=${{ github.sha }}" >> .env
             aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ${{ env.ECR_REGISTRY }}
-            UI_TAG=${{ github.sha }} docker compose pull ui
-            UI_TAG=${{ github.sha }} docker compose up -d ui
+            docker compose pull ui
+            docker compose up -d --no-deps ui
+            docker image prune -af
 
       - name: Close SSH access
         if: always()
