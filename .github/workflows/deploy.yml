@@ -1,0 +1,56 @@
+name: Build and Deploy UI
+
+on:
+  push:
+    branches: [main]
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: 007188702034.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPO: oocaa-ui
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # pass REACT_APP_API_URL as a build-arg
+      - name: Build and push image
+        run: |
+          docker build --build-arg REACT_APP_API_URL=http://${{ secrets.EC2_HOST }}:3000 -t $ECR_REGISTRY/$ECR_REPO:${{ github.sha }} .
+          docker push $ECR_REGISTRY/$ECR_REPO:${{ github.sha }}
+
+      - name: Open SSH access
+        run: |
+          RUNNER_IP=$(curl -s https://checkip.amazonaws.com)
+          aws ec2 authorize-security-group-ingress --group-id ${{ secrets.SG_ID }} --protocol tcp --port 22 --cidr $RUNNER_IP/32
+          echo "RUNNER_IP=$RUNNER_IP" >> $GITHUB_ENV
+
+      - name: Deploy on EC2
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ubuntu
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            cd ~/oocaa
+            aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ${{ env.ECR_REGISTRY }}
+            UI_TAG=${{ github.sha }} docker compose pull ui
+            UI_TAG=${{ github.sha }} docker compose up -d ui
+
+      - name: Close SSH access
+        if: always()
+        run: |
+          aws ec2 revoke-security-group-ingress --group-id ${{ secrets.SG_ID }} --protocol tcp --port 22 --cidr ${{ env.RUNNER_IP }}/32
